@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Deploy this repo's main branch to the music box Pi without breaking it.
+#
+#   scripts/deploy_pi            # push, test on the Pi, switch, check, roll back on failure
+#
+# Steps: push main to the Pi as branch "incoming"; run the tests and a
+# compile check with the Pi's own Python 3.7 in a scratch copy; only then
+# fast-forward the live checkout, restart the scanner and check it reports
+# "Scanner device ready". If that check fails, the old commit is restored and
+# the scanner restarted on it. The playback logger is installed/restarted last;
+# it only listens to Mopidy, so its failure can't stop music.
+set -euo pipefail
+HOST=${MUSICBOX_HOST:-raspi}
+cd "$(dirname "$0")/.."
+
+git diff --quiet HEAD -- code systemd || { echo "commit your changes first"; exit 1; }
+/usr/bin/python3 -m unittest discover -s tests -q
+
+git push -q "$HOST:musicbox" main:incoming -f
+
+ssh -o BatchMode=yes "$HOST" 'bash -s' <<'REMOTE'
+set -euo pipefail
+cd ~/musicbox
+OLD=$(git rev-parse HEAD)
+NEW=$(git rev-parse incoming)
+echo "Pi is at ${OLD:0:7}; deploying ${NEW:0:7}"
+
+# 1. Test the new code with the Pi's Python before touching the live copy.
+SCRATCH=$(mktemp -d)
+git archive incoming | tar -x -C "$SCRATCH"
+( cd "$SCRATCH" && python3 -m py_compile code/*.py && python3 -m unittest discover -s tests -q ) \
+  || { echo "tests failed on the Pi; nothing changed"; rm -rf "$SCRATCH"; exit 1; }
+rm -rf "$SCRATCH"
+
+# 2. Switch and restart the scanner; roll back if it doesn't come up.
+mkdir -p /home/pi/musicbox-logs
+git merge -q --ff-only incoming
+SINCE=$(date '+%Y-%m-%d %H:%M:%S')
+sudo -n systemctl restart musicbox-scanner
+ok=""
+for i in $(seq 1 30); do
+  sleep 1
+  if sudo -n journalctl -u musicbox-scanner --since "$SINCE" --no-pager | grep -q "Scanner device ready"; then ok=1; break; fi
+done
+if [ -z "$ok" ] || ! systemctl is-active -q musicbox-scanner; then
+  echo "SCANNER DID NOT COME UP; rolling back to ${OLD:0:7}"
+  sudo -n journalctl -u musicbox-scanner --since "$SINCE" --no-pager | tail -20
+  git reset -q --hard "$OLD"
+  sudo -n systemctl restart musicbox-scanner
+  exit 1
+fi
+echo "scanner ready on ${NEW:0:7}"
+
+# 3. Playback logger (listen-only; safe to fail).
+if [ -f systemd/musicbox-logger.service ]; then
+  sudo -n cp systemd/musicbox-logger.service /lib/systemd/system/
+  sudo -n systemctl daemon-reload
+  sudo -n systemctl enable -q musicbox-logger
+  sudo -n systemctl restart musicbox-logger
+  sleep 5
+  systemctl is-active musicbox-logger || echo "logger not running (music unaffected)"
+fi
+systemctl is-active mopidy musicbox-scanner musicbox-bluetooth
+REMOTE

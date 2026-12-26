@@ -13,6 +13,12 @@ from mopidy_json_client import MopidyClient
 
 from musicbox_paths import music_root, scanner_device_path
 
+try:
+    from usage_log import record as _record_usage
+except Exception:  # logging is optional; never let it stop the scanner
+    def _record_usage(*args, **kwargs):
+        return False
+
 if not logging.root.handlers:
     logging.basicConfig(
         level=logging.INFO,
@@ -137,6 +143,32 @@ def handle_control_scan(command):
         )
 
 
+def handle_scan(barcode_id, cfg):
+    """Act on one scanned barcode: play its folder, or run a control."""
+    barcode_command = cfg.lookup(barcode_id)
+    if barcode_command is None:
+        logger.error(
+            "Unknown barcode id %s — not in config %s (%d entries loaded)",
+            barcode_id,
+            pathlib.Path(BASE_FP) / CONFIG_FILENAME,
+            len(cfg),
+        )
+        _record_usage("scans", "scan", barcode=barcode_id, kind="unknown")
+        return
+    if barcode_command.startswith("Controls/"):
+        barcode_command = barcode_command.lstrip("Controls/")
+        _record_usage("scans", "scan", barcode=barcode_id, kind="control",
+                      control=barcode_command)
+        handle_control_scan(barcode_command)
+        return
+    logger.info("Playing folder: %s", barcode_command)
+    _record_usage("scans", "scan", barcode=barcode_id, kind="album",
+                  folder=barcode_command)
+    mp.tracklist.clear()
+    add_all_songs_from_folder(barcode_command)
+    mp.playback.play()
+
+
 def play_latest_scan():
     logger.info(
         "Starting barcode scanner service (music_root=%s, scanner_device=%s)",
@@ -157,28 +189,13 @@ def play_latest_scan():
             )
 
     logger.info("Scanner device ready: %s", BARCODE_SCANNER_FILEPATH)
+    _record_usage("scans", "scanner_ready")
 
     cfg = BarcodeConfig()
     while True:
         try:
             barcode_id = scanner.read_scan()
-            barcode_command = cfg.lookup(barcode_id)
-            if barcode_command is None:
-                logger.error(
-                    "Unknown barcode id %s — not in config %s (%d entries loaded)",
-                    barcode_id,
-                    pathlib.Path(BASE_FP) / CONFIG_FILENAME,
-                    len(cfg),
-                )
-                continue
-            if barcode_command.startswith("Controls/"):
-                barcode_command = barcode_command.lstrip("Controls/")
-                handle_control_scan(barcode_command)
-                continue
-            logger.info("Playing folder: %s", barcode_command)
-            mp.tracklist.clear()
-            add_all_songs_from_folder(barcode_command)
-            mp.playback.play()
+            handle_scan(barcode_id, cfg)
         except KeyboardInterrupt:
             raise
         except Exception:
