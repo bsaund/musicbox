@@ -120,3 +120,15 @@ class LibraryBuilderTest {
         f.path.substringBeforeLast('/') in folders && f.path.endsWith(".mp3") && !f.path.substringAfterLast('/').startsWith("._")
     }
 }
+
+class LibrarySerializationTest {
+    @Test
+    fun savedLibraryRoundTrips() {
+        val json = kotlinx.serialization.json.Json
+        val text = json.encodeToString(com.bsaund.musicbox.library.Library.serializer(), Fixtures.library)
+        val back = json.decodeFromString(com.bsaund.musicbox.library.Library.serializer(), text)
+        assertEquals(Fixtures.library.albums, back.albums)
+        assertEquals("C-A-N-A-D-A", back.track("Kevin's Favorites/Raffi/Bananaphone/08 - C-A-N-A-D-A.mp3")!!.title)
+        assertNotNull(back.albumOfTrack("Film/Juno/Disc 1 - 01 - All I Want Is You.mp3"))
+    }
+}
