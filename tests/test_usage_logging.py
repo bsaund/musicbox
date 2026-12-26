@@ -134,5 +134,33 @@ class TestPlaybackLogger(unittest.TestCase):
         self.assertEqual(rows[0]["time_position"], 12000)
 
 
+class TestUploader(unittest.TestCase):
+    def test_many_events_one_upload(self):
+        import threading
+        import time
+        stub = {"mopidy_json_client": types.SimpleNamespace(SimpleClient=object)}
+        with patch.dict(sys.modules, stub):
+            sys.modules.pop("playback_logger", None)
+            pl = importlib.import_module("playback_logger")
+        calls = []
+        done = threading.Event()
+        up = pl.Uploader(delay_s=0.2, run=lambda: (calls.append(1), done.set()))
+        for _ in range(5):
+            up.poke()
+            time.sleep(0.02)
+        self.assertTrue(done.wait(2))
+        time.sleep(0.3)
+        self.assertEqual(len(calls), 1)
+
+    def test_failed_upload_is_swallowed(self):
+        stub = {"mopidy_json_client": types.SimpleNamespace(SimpleClient=object)}
+        with patch.dict(sys.modules, stub):
+            sys.modules.pop("playback_logger", None)
+            pl = importlib.import_module("playback_logger")
+        def boom():
+            raise RuntimeError("offline")
+        pl.Uploader(delay_s=0, run=boom)._fire()  # must not raise
+
+
 if __name__ == "__main__":
     unittest.main()

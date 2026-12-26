@@ -10,11 +10,19 @@ a skip from a full play), paused/resumed, seeked, state, tracklist and volume
 changes. Track paths are relative to the music folder, e.g.
 "Kevin's Favorites/Raffi/Bananaphone/08 - C-A-N-A-D-A.mp3".
 
+After activity settles (UPLOAD_DELAY_S with no new events), it pushes the log
+folder to Dropbox ("/Musicbox Logs", outside /Music so the hourly sync of the
+music folder never touches it). The desktop gets the logs through Dropbox and
+the phone app can read them with its Dropbox access. Upload failures are
+ignored; the next activity retries.
+
 Python 3.7 compatible (the Pi).
 """
 
 import logging
+import os
 import signal
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -22,13 +30,52 @@ import urllib.parse
 from mopidy_json_client import SimpleClient
 
 from musicbox_paths import music_root
-from usage_log import record
+from usage_log import log_dir, record
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                     format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("playback_logger")
 
 ROOT_URI = "file://" + urllib.parse.quote(music_root().as_posix().rstrip("/") + "/")
+
+UPLOAD_DELAY_S = 60
+UPLOAD_DEST = os.environ.get("MUSICBOX_LOG_UPLOAD", "dropbox_music:/Musicbox Logs")
+
+
+class Uploader:
+    """Run upload() once, UPLOAD_DELAY_S after the last poke (debounced)."""
+
+    def __init__(self, delay_s=UPLOAD_DELAY_S, run=None):
+        self.delay_s = delay_s
+        self.run = run or self._rclone
+        self._timer = None
+        self._lock = threading.Lock()
+
+    def poke(self):
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(self.delay_s, self._fire)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _fire(self):
+        try:
+            self.run()
+        except Exception:
+            logger.exception("log upload failed")
+
+    @staticmethod
+    def _rclone():
+        if not UPLOAD_DEST:
+            return
+        r = subprocess.run(["nice", "-n", "15", "rclone", "copy", str(log_dir()), UPLOAD_DEST],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        if r.returncode != 0:
+            logger.warning("rclone upload failed: %s", r.stderr.decode(errors="replace")[-300:])
+
+
+uploader = Uploader()
 
 KEEP = {
     "track_playback_started", "track_playback_ended", "track_playback_paused",
@@ -65,6 +112,7 @@ def on_event(event, **data):
         if key in data:
             fields[key] = data[key]
     record("playback", event, **fields)
+    uploader.poke()
 
 
 def on_connection(connected):
@@ -74,6 +122,7 @@ def on_connection(connected):
 
 def main():
     record("playback", "logger_started")
+    uploader.poke()
     SimpleClient(event_handler=on_event, connection_handler=on_connection,
                  retry_max=None, retry_secs=10)
     stop = threading.Event()
