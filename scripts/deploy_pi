@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Deploy this repo's main branch to the music box Pi without breaking it.
+# Deploy the checked-out commit (HEAD) to the music box Pi without breaking it.
 #
 #   scripts/deploy_pi            # push, test on the Pi, switch, check, roll back on failure
 #
 # Steps: push main to the Pi as branch "incoming"; run the tests and a
 # compile check with the Pi's own Python 3.7 in a scratch copy; only then
 # fast-forward the live checkout, restart the scanner and check it reports
-# "Scanner device ready". If that check fails, the old commit is restored and
+# has the scanner device open. If that check fails, the old commit is restored and
 # the scanner restarted on it. The playback logger is installed/restarted last;
 # it only listens to Mopidy, so its failure can't stop music.
 set -euo pipefail
@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 git diff --quiet HEAD -- code systemd || { echo "commit your changes first"; exit 1; }
 /usr/bin/python3 -m unittest discover -s tests -q
 
-git push -q "$HOST:musicbox" main:incoming -f
+git push -q "$HOST:musicbox" HEAD:incoming -f
 
 ssh -o BatchMode=yes "$HOST" 'bash -s' <<'REMOTE'
 set -euo pipefail
@@ -37,10 +37,13 @@ mkdir -p /home/pi/musicbox-logs
 git merge -q --ff-only incoming
 SINCE=$(date '+%Y-%m-%d %H:%M:%S')
 sudo -n systemctl restart musicbox-scanner
+# Ready = the scanner process has the barcode scanner's input device open
+# (its Python log lines don't reach the journal, so we can't wait for them).
 ok=""
 for i in $(seq 1 30); do
   sleep 1
-  if sudo -n journalctl -u musicbox-scanner --since "$SINCE" --no-pager | grep -q "Scanner device ready"; then ok=1; break; fi
+  PID=$(systemctl show -p MainPID --value musicbox-scanner)
+  if [ "$PID" != "0" ] && sudo -n ls -l /proc/$PID/fd 2>/dev/null | grep -q /dev/input/; then ok=1; break; fi
 done
 if [ -z "$ok" ] || ! systemctl is-active -q musicbox-scanner; then
   echo "SCANNER DID NOT COME UP; rolling back to ${OLD:0:7}"
