@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
         val future = MediaController.Builder(this, token).buildAsync()
         controllerFuture = future
         future.addListener({ controller.value = runCatching { future.get() }.getOrNull() }, ContextCompat.getMainExecutor(this))
+        MusicApp.of(this).box.start()
     }
 
     override fun onResume() {
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        MusicApp.of(this).box.stop()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         controller.value = null

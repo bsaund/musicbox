@@ -19,6 +19,7 @@
     </queries>
 
     <application
+        android:networkSecurityConfig="@xml/network_security_config"
         android:name=".MusicApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

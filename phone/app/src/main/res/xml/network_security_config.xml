@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The music box (Mopidy on the home Wi-Fi) only speaks plain HTTP. Its address is
+     found by mDNS at run time, so it can't be listed here; Dropbox still uses HTTPS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

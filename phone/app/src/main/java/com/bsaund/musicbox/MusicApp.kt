@@ -23,6 +23,8 @@ class MusicApp : Application() {
     val library by lazy { LibraryRepository(this) }
     val usage by lazy { UsageDb.open(this) }
     val queueStore by lazy { QueueStore(this) }
+    /** Remote for the Pi music box; runs only while the app is on screen. */
+    val box by lazy { com.bsaund.musicbox.box.MusicBoxRemote(this, scope) }
 
     /** Only one sync (manual or daily) touches the files at a time. */
     val syncLock = Mutex()

@@ -27,6 +27,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -57,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +85,7 @@ import com.bsaund.musicbox.sync.SyncPlanner
 import com.bsaund.musicbox.sync.SyncScheduler
 import com.bsaund.musicbox.sync.SyncWorker
 import kotlinx.coroutines.Dispatchers
+import com.bsaund.musicbox.box.BoxState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -89,6 +94,7 @@ private sealed interface Screen {
     data object Home : Screen
     data object Binder : Screen
     data object Settings : Screen
+    data object MusicBox : Screen
     data object NowPlaying : Screen
     data class AlbumScreen(val id: String) : Screen
 }
@@ -116,6 +122,7 @@ fun MusicBoxUi(app: MusicApp, player: Player?, activity: Activity) {
                     NavigationBar {
                         NavigationBarItem(screen == Screen.Home, { tab(Screen.Home) }, { Icon(Icons.Default.Home, null) }, label = { Text("Home") })
                         NavigationBarItem(screen == Screen.Binder || screen is Screen.AlbumScreen, { tab(Screen.Binder) }, { Icon(Icons.Default.LibraryMusic, null) }, label = { Text("Binder") })
+                        NavigationBarItem(screen == Screen.MusicBox, { tab(Screen.MusicBox) }, { Icon(Icons.Default.Speaker, null) }, label = { Text("Music box") })
                         NavigationBarItem(screen == Screen.Settings, { tab(Screen.Settings) }, { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
                     }
                 }
@@ -130,6 +137,7 @@ fun MusicBoxUi(app: MusicApp, player: Player?, activity: Activity) {
                     screen == Screen.Binder -> BinderScreen(app, lib) { go(Screen.AlbumScreen(it)) }
                     screen is Screen.AlbumScreen -> lib.album(screen.id)?.let { AlbumScreen(app, it, player) { go(Screen.NowPlaying) } }
                     screen == Screen.NowPlaying -> NowPlayingScreen(now, player)
+                    screen == Screen.MusicBox -> BoxScreen(app, lib) { go(Screen.AlbumScreen(it)) }
                 }
             }
         }
@@ -404,6 +412,7 @@ private fun AlbumScreen(app: MusicApp, album: Album, player: Player?, openNowPla
                 Text("Keep on phone", Modifier.weight(1f))
                 Switch(checked = keep.keeps(album), onCheckedChange = { changeKeep(app) { it.toggleAlbum(album) } })
             }
+            PlayOnBoxButton(app, album)
             if (onPhone.none { it }) Text(
                 if (keep.keeps(album)) "Copies to the phone on Wi-Fi." else "Not on the phone. Switch on Keep on phone; it copies on Wi-Fi.",
                 style = MaterialTheme.typography.bodySmall,
@@ -425,6 +434,96 @@ private fun AlbumScreen(app: MusicApp, album: Album, player: Player?, openNowPla
             HorizontalDivider()
         }
         item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+// ---------- Music box remote ----------
+
+@Composable
+private fun PlayOnBoxButton(app: MusicApp, album: Album) {
+    val box by app.box.state.collectAsStateWithLifecycle()
+    if (box.status != BoxState.Status.CONNECTED) return
+    OutlinedButton(onClick = { app.box.playAlbum(album) }, modifier = Modifier.padding(bottom = 8.dp)) {
+        Icon(Icons.Default.Speaker, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Play on music box")
+    }
+}
+
+@Composable
+private fun BoxScreen(app: MusicApp, lib: Library, openAlbum: (String) -> Unit) {
+    val box by app.box.state.collectAsStateWithLifecycle()
+    val byPath = remember(lib) { lib.albums.flatMap { a -> a.tracks.map { it.path to a } }.toMap() }
+    val album = box.trackPath?.let { byPath[it] }
+    var tick by remember { mutableStateOf(0L) }
+    LaunchedEffect(box.playback) { while (box.playback == "playing") { kotlinx.coroutines.delay(500); tick++ } }
+    Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            when (box.status) {
+                BoxState.Status.SEARCHING -> "Looking for the music box…"
+                BoxState.Status.OFFLINE -> "Music box not found. It only works on the home Wi-Fi."
+                BoxState.Status.CONNECTED -> "Connected to the music box"
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(12.dp))
+        Box(
+            Modifier.fillMaxWidth(0.8f).aspectRatio(1f).background(colorFor(album?.title ?: "box"), RoundedCornerShape(12.dp))
+                .clickable(enabled = album != null) { album?.let { openAlbum(it.id) } },
+            contentAlignment = Alignment.Center,
+        ) {
+            val cover = album?.cover?.path?.takeIf { app.localStore.has(it) }?.let { app.localStore.fileFor(it) }
+            if (cover != null) AsyncImage(model = cover, contentDescription = null, modifier = Modifier.fillMaxSize())
+            else Icon(Icons.Default.Speaker, null, Modifier.size(96.dp), tint = Color.White)
+        }
+        Spacer(Modifier.height(16.dp))
+        val title = box.trackName?.substringBeforeLast('.')?.replace(Regex("^\\d+[ ._-]+"), "")
+        Text(if (box.playback == "stopped" || title == null) "Nothing playing" else title, style = MaterialTheme.typography.titleLarge, maxLines = 2)
+        if (album != null) Text(listOf(album.title, album.band).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+        if (box.lengthMs > 0 && box.playback != "stopped") {
+            check(tick >= 0)
+            val pos = box.positionNow().coerceIn(0, box.lengthMs)
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.material3.LinearProgressIndicator(progress = { pos.toFloat() / box.lengthMs }, modifier = Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(time(pos), style = MaterialTheme.typography.bodySmall)
+                Text(time(box.lengthMs), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        val on = box.status == BoxState.Status.CONNECTED
+        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { app.box.previous() }, enabled = on) { Icon(Icons.Default.SkipPrevious, "Previous", Modifier.size(40.dp)) }
+            Spacer(Modifier.width(16.dp))
+            IconButton(onClick = { app.box.togglePause() }, enabled = on, modifier = Modifier.size(72.dp)) {
+                Icon(if (box.playback == "playing") Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", Modifier.size(56.dp))
+            }
+            Spacer(Modifier.width(16.dp))
+            IconButton(onClick = { app.box.next() }, enabled = on) { Icon(Icons.Default.SkipNext, "Next", Modifier.size(40.dp)) }
+            Spacer(Modifier.width(16.dp))
+            IconButton(onClick = { app.box.stopPlayback() }, enabled = on) { Icon(Icons.Default.Stop, "Stop", Modifier.size(32.dp)) }
+        }
+        box.volume?.let { v ->
+            var dragging by remember { mutableStateOf<Float?>(null) }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Filled.VolumeUp, "Volume")
+                Slider(
+                    value = dragging ?: (v / 100f), onValueChange = { dragging = it },
+                    onValueChangeFinished = { dragging?.let { f -> app.box.setVolume((f * 100).toInt()) }; dragging = null },
+                    enabled = on, modifier = Modifier.weight(1f).padding(start = 8.dp),
+                )
+            }
+        }
+        box.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) }
+        Spacer(Modifier.height(12.dp))
+        Text("Pick an album in Home or Binder and tap \"Play on music box\".", style = MaterialTheme.typography.bodySmall)
+        if (box.status == BoxState.Status.OFFLINE) {
+            var addr by remember { mutableStateOf(box.address ?: "") }
+            Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(addr, { addr = it }, label = { Text("Box address (host:6680)") }, singleLine = true, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = { app.box.setAddress(addr) }) { Text("Try") }
+            }
+        }
     }
 }
 
