@@ -50,8 +50,13 @@ These were tested with a library index from the test fixture and six real MP3s p
 
 ## Known gaps / next
 
-- **Box remote (step 2):** `PlaybackService.createPlayer()` is where a switching player plus a `MopidyPlayer` goes.
-- **No search screen in the UI yet.** Search exists only for voice.
+- **Box remote: done (2027-01-02).** It's the Music box tab plus "Play on music box" on each album (`box/MusicBoxRemote.kt`).
+  It doesn't cover the lock screen or media buttons yet. For those, a switching player plus a `MopidyPlayer` goes in `PlaybackService.createPlayer()`.
+- **TODO, on hold (Brad 2027-01-02: "not sure if I want this yet"): voice "play X on the music box".**
+  Don't build it until he asks. The plan:
+  - Music Box accepts a "play on box" flag on its play-from-search entry (`PlayFromSearchActivity`). It runs the same `MediaCatalog.search` and starts the best match with `MusicBoxRemote.playAlbum`.
+  - The Worker voice assistant, in the general_ai `android/` app, spots "on the music box" and passes the flag. It says the result, or "can't find the music box".
+  - Home Wi-Fi only.
 - **Tags are not read from files.** Titles and track numbers come from file names, which is the order the box plays them in.
 - **Debug build only.** It's unminified, about 85 MB because of the Dropbox SDK, Jackson, and Compose icons. It's signed with the debug key.
 - **Slow first frame:** the emulator showed main-thread jank, partly from the emulator itself. Check on the real phone.
