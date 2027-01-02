@@ -66,6 +66,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        searchExec.shutdown()
         session?.let {
             app.queueStore.save(it.player)
             it.player.release()
@@ -75,7 +76,29 @@ class PlaybackService : MediaLibraryService() {
         super.onDestroy()
     }
 
+    private val searchExec = com.google.common.util.concurrent.MoreExecutors.listeningDecorator(
+        java.util.concurrent.Executors.newSingleThreadExecutor(),
+    )
+    private class CachedSearch(val query: String, val atMs: Long, val items: List<MediaItem>)
+    @Volatile private var lastSearch: CachedSearch? = null
+
+    /** The same query within 10 s reuses the answer (search() then getSearchResult()). */
+    private fun searchCached(query: String): List<MediaItem> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        lastSearch?.let { if (it.query == query && now - it.atMs < 10_000) return it.items }
+        return catalog.search(query).also { lastSearch = CachedSearch(query, now, it) }
+    }
+
     private inner class Callback : MediaLibrarySession.Callback {
+        /**
+         * Grant the library commands (browse and search) explicitly: the default here left out
+         * search, so the Worker voice assistant's search() never got an answer (2027-01-01).
+         */
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+            MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS)
+                .build()
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> = Futures.immediateFuture(LibraryResult.ofItem(catalog.root(), params))
@@ -96,22 +119,30 @@ class PlaybackService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofItemList(all.subList(from, to), params))
         }
 
-        /** Whole-library search for other apps (the Worker voice assistant checks what's on the phone). */
+        /**
+         * Whole-library search for other apps (the Worker voice assistant checks what's on the phone).
+         * Runs off the main thread (it blocked the session for 14 s on 2027-01-01) and keeps the last
+         * answer, because search() and getSearchResult() arrive back to back for the same query.
+         */
         override fun onSearch(
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: LibraryParams?,
-        ): ListenableFuture<LibraryResult<Void>> {
-            session.notifySearchResultChanged(browser, query, catalog.search(query).size, params)
-            return Futures.immediateFuture(LibraryResult.ofVoid())
-        }
+        ): ListenableFuture<LibraryResult<Void>> = Futures.transform(
+            searchExec.submit<List<MediaItem>> { searchCached(query) },
+            { items ->
+                session.notifySearchResultChanged(browser, query, items.size, params)
+                LibraryResult.ofVoid()
+            },
+            androidx.core.content.ContextCompat.getMainExecutor(this@PlaybackService),
+        )
 
         override fun onGetSearchResult(
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String,
             page: Int, pageSize: Int, params: LibraryParams?,
-        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-            val all = catalog.search(query)
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = searchExec.submit<LibraryResult<ImmutableList<MediaItem>>> {
+            val all = searchCached(query)
             val from = (page.toLong() * pageSize).coerceAtMost(all.size.toLong()).toInt()
             val to = (from + pageSize).coerceAtMost(all.size)
-            return Futures.immediateFuture(LibraryResult.ofItemList(all.subList(from, to), params))
+            LibraryResult.ofItemList(all.subList(from, to), params)
         }
 
         override fun onAddMediaItems(

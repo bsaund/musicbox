@@ -4,9 +4,6 @@ A personal Android music player for the same library the
 music box plays (`~/Dropbox/Music`). It's also a remote for the box. This folder
 is for prototypes; nothing here runs on the Pi.
 
-Background research and data:
-- usage data and rethink: `.../2026-12-25-music-app-rethink.md`, mockup `.../2026-12-25-music-app-mockup.html`
-
 ## Decisions (2026-12-25)
 
 - **Music lives on the phone.** No streaming over cell data.
@@ -42,5 +39,5 @@ Background research and data:
 
 ## Open
 
-- **Dropbox app key** (Brad registers a Dropbox app once).
+- **Dropbox app key** (register a Dropbox app once).
 - **Cover art:** 53% of albums have no cover file. Fetch from MusicBrainz / Cover Art Archive into the app's own cache, or into the Dropbox folders? Unanswered.

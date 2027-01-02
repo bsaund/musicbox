@@ -6,9 +6,15 @@ import java.text.Normalizer
 data class SearchHit(val album: Album, val startIndex: Int = 0)
 
 object Search {
-    fun normalize(s: String): String =
-        Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-            .lowercase().replace("&", " and ").replace(Regex("[^a-z0-9]+"), " ").trim()
+    private val MARKS = Regex("\\p{M}+")
+    private val NON_WORD = Regex("[^a-z0-9]+")
+    /** Titles repeat on every search; normalizing 6.5k of them each time took ~0.25 s (seconds on the phone). */
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun normalize(s: String): String = cache.getOrPut(s) {
+        Normalizer.normalize(s, Normalizer.Form.NFD).replace(MARKS, "")
+            .lowercase().replace("&", " and ").replace(NON_WORD, " ").trim()
+    }
 
     /**
      * Best match for [query] among [albums]. Album titles beat band names, which beat
@@ -79,7 +85,7 @@ object Search {
         text.isEmpty() -> null
         text == q -> 30
         text.startsWith(q) -> 20
-        Regex("\\b" + Regex.escape(q) + "\\b").containsMatchIn(text) -> 10
+        " $text ".contains(" $q ") -> 10
         else -> null
     }
 }
