@@ -32,8 +32,8 @@ class TestKeepAwake(unittest.TestCase):
         self.assertEqual(s[0], 0)
 
     def test_level_steps_up_and_caps(self):
-        self.assertEqual(ka.next_level(-50.0), -44.0)
-        self.assertEqual(ka.next_level(-32.0), ka.MAX_DB)
+        self.assertEqual(ka.next_level(-30.0), -24.0)
+        self.assertEqual(ka.next_level(-26.0), ka.MAX_DB)
         self.assertEqual(ka.load_level(), ka.START_DB)
         ka.save_level(-44.0)
         self.assertEqual(ka.load_level(), -44.0)
@@ -53,12 +53,12 @@ class TestKeepAwake(unittest.TestCase):
         with patch.object(ka, "bluetooth_sink", return_value=None), \
              patch.object(ka, "mopidy_playing", return_value=False):
             k.tick()
-        self.assertEqual(k.level, -44.0)
-        self.assertEqual(ka.load_level(), -44.0)
+        self.assertEqual(k.level, -24.0)
+        self.assertEqual(ka.load_level(), -24.0)
         with patch.object(ka, "bluetooth_sink", return_value=None), \
              patch.object(ka, "mopidy_playing", return_value=False):
             k.tick()
-        self.assertEqual(k.level, -44.0)  # still gone: no second step
+        self.assertEqual(k.level, -24.0)  # still gone: no second step
 
 
 if __name__ == "__main__":

@@ -44,9 +44,9 @@ STREAM = "audio_link"
 INTERVAL_S = int(os.environ.get("KEEPAWAKE_INTERVAL_S", "600"))  # well under the speaker's 30 min
 TONE_HZ = 40
 TONE_S = 3.0
-START_DB = -50.0
+START_DB = -30.0  # -50 was too quiet (speaker still slept, 2027-01-01); -30 held (2027-01-02)
 STEP_DB = 6.0
-MAX_DB = -30.0
+MAX_DB = -24.0
 STATE_FILE = Path(os.environ.get("KEEPAWAKE_STATE", "/home/pi/.local/state/musicbox/keepawake.json"))
 MOPIDY_RPC = "http://127.0.0.1:6680/mopidy/rpc"
 
