@@ -72,5 +72,14 @@ if [ -f systemd/musicbox-audio-link.service ]; then
   sleep 5
   systemctl is-active musicbox-audio-link || echo "audio link logger not running (music unaffected)"
 fi
+# 5. Speaker keep-awake (faint tone while idle; never controls playback; safe to fail).
+if [ -f systemd/musicbox-keepawake.service ]; then
+  sudo -n cp systemd/musicbox-keepawake.service /lib/systemd/system/
+  sudo -n systemctl daemon-reload
+  sudo -n systemctl enable -q musicbox-keepawake
+  sudo -n systemctl restart musicbox-keepawake
+  sleep 5
+  systemctl is-active musicbox-keepawake || echo "keep-awake not running (music unaffected)"
+fi
 systemctl is-active mopidy musicbox-scanner musicbox-bluetooth
 REMOTE

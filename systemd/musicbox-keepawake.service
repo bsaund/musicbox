@@ -1,0 +1,17 @@
+[Unit]
+Description=Music box speaker keep-awake (faint tone while idle so the Bluetooth speaker never sleeps)
+After=bluetooth.service sound.target
+
+[Service]
+Type=simple
+User=pi
+Environment=PYTHONUNBUFFERED=1
+Environment=MUSICBOX_LOG_DIR=/home/pi/musicbox-logs
+ExecStart=/usr/bin/python3 /home/pi/musicbox/code/speaker_keepawake.py
+Restart=always
+RestartSec=30
+Nice=10
+MemoryMax=40M
+
+[Install]
+WantedBy=multi-user.target
