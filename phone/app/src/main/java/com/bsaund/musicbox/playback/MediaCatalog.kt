@@ -82,6 +82,11 @@ class MediaCatalog(private val app: MusicApp) {
      * (the same match "play X" would use), then search-as-you-type hits. Each item's extras:
      * onPhone (every track copied), tracks, tracksOnPhone, kind ("album" or "track").
      */
+    /** Parse the library and fill the search caches (call off the main thread). */
+    fun warm() {
+        library?.let { Search.warm(it.albums) }
+    }
+
     fun search(query: String, limit: Int = 20): List<MediaItem> {
         val lib = library ?: return emptyList()
         fun full(a: Album) = a.tracks.all { store.has(it.path) }

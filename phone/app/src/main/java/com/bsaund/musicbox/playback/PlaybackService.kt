@@ -43,6 +43,9 @@ class PlaybackService : MediaLibraryService() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         session = MediaLibrarySession.Builder(this, player, Callback()).setSessionActivity(open).build()
+        // Load the library and the search index now, off the main thread, so the first
+        // search (a voice assistant's "play X" after a cold start) doesn't pay for it.
+        searchExec.submit { catalog.warm() }
     }
 
     /**

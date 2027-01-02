@@ -11,6 +11,22 @@ object Search {
     /** Titles repeat on every search; normalizing 6.5k of them each time took ~0.25 s (seconds on the phone). */
     private val cache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    /** Normalized text split into words, plus the words run together ("c a n a d a" -> "canada"). */
+    private class Words(val words: List<String>, val compact: String)
+    private val wordCache = java.util.concurrent.ConcurrentHashMap<String, Words>()
+    private fun words(s: String): Words = wordCache.getOrPut(s) {
+        val t = normalize(s)
+        Words(t.split(' '), t.replace(" ", ""))
+    }
+
+    /** Fill the caches for every title, so the first real search (often a cold voice lookup) is fast. */
+    fun warm(albums: List<Album>) {
+        for (a in albums) {
+            words(a.title); words(a.band)
+            a.tracks.forEach { words(it.title) }
+        }
+    }
+
     fun normalize(s: String): String = cache.getOrPut(s) {
         Normalizer.normalize(s, Normalizer.Form.NFD).replace(MARKS, "")
             .lowercase().replace("&", " and ").replace(NON_WORD, " ").trim()
@@ -35,7 +51,7 @@ object Search {
         for (a in albums) {
             val band = normalize(a.band)
             if (byBand != null && !band.contains(byBand)) continue
-            val bonus = if (available(a)) 1 else 0
+            val bonus by lazy(LazyThreadSafetyMode.NONE) { if (available(a)) 1 else 0 }
             val title = normalize(a.title)
             matchScore(title, q)?.let { scored += Scored(SearchHit(a), 300 + it + bonus) }
             if (byBand == null) matchScore(band, q)?.let { scored += Scored(SearchHit(a), 200 + it + bonus) }
@@ -57,22 +73,25 @@ object Search {
     fun results(albums: List<Album>, query: String, available: (Album) -> Boolean = { true }, limit: Int = 60): List<Result> {
         val words = normalize(query).split(' ').filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
+        val joined = words.joinToString(" ")
+        val compactQuery = words.joinToString("")
         fun hit(text: String): Int? {
-            val t = normalize(text)
-            val tw = t.split(' ')
-            if (!words.all { w -> tw.any { it.startsWith(w) } }) {
+            val w = words(text)
+            if (!words.all { q -> w.words.any { it.startsWith(q) } }) {
                 // "canada" should still find "C-A-N-A-D-A": compare with the spaces taken out.
-                return if (t.replace(" ", "").contains(words.joinToString(""))) 5 else null
+                return if (w.compact.contains(compactQuery)) 5 else null
             }
+            val t = normalize(text)
             return when {
-                t == words.joinToString(" ") -> 30
+                t == joined -> 30
                 t.startsWith(words.first()) -> 20
                 else -> 10
             }
         }
         val out = mutableListOf<Result>()
         for (a in albums) {
-            val bonus = if (available(a)) 5 else 0
+            // Checking "on the phone" costs a lookup per track, so only do it for albums that match.
+            val bonus by lazy(LazyThreadSafetyMode.NONE) { if (available(a)) 5 else 0 }
             val albumScore = hit(a.title)?.let { 300 + it } ?: hit(a.band)?.let { 200 + it }
             if (albumScore != null) out += Result(a, null, albumScore + bonus)
             a.tracks.forEachIndexed { i, t -> hit(t.title)?.let { out += Result(a, i, 100 + it + bonus) } }
