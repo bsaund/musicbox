@@ -51,7 +51,11 @@ ALLOW = {
 
 class TestNoPrivateInfo(unittest.TestCase):
     def test_tracked_files(self):
-        files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+        r = subprocess.run(["git", "ls-files"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True)
+        if r.returncode != 0:
+            self.skipTest("not a git checkout (e.g. the Pi's scratch test copy)")
+        files = r.stdout.split()
         problems = []
         for name in files:
             p = ROOT / name
