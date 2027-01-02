@@ -10,3 +10,7 @@
 - [no bug] The app found 6,478 tracks, not the ~8,900 I first quoted. Those 8,900 included 2,463 macOS `._` junk files;
   the desktop has 6,461 real audio files, so the app's count is right.
 - [ok] Sign-in to Dropbox and reading /Music worked (464 albums, in about 15 s).
+
+## 2027-01-02: music box remote
+- "Can't find the music box on this Wi-Fi" on the first try. **Fixed:** Mopidy answered 415 to OkHttp's `; charset=utf-8`, mDNS gave port 80, and then only an IPv6 link-local address. Now the app sends plain `application/json`, tries :6680 on every address it finds (IPv4 first, IPv6 in brackets), and falls back to raspberrypi.local.
+- Then it worked: Yellow Submarine played on the box from the phone.

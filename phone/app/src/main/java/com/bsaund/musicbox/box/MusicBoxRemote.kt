@@ -108,7 +108,9 @@ class MusicBoxRemote(private val context: Context, private val scope: CoroutineS
     private suspend fun connectLoop() {
         var backoff = 2_000L
         while (running) {
-            val candidates = listOfNotNull(address) + listOfNotNull(discover())
+            // mDNS may announce another port (the box says 80); Mopidy itself is on 6680.
+            val candidates = listOfNotNull(address) + discover().flatMap { (host, port) -> listOf("$host:6680", "$host:$port") } +
+                listOf("raspberrypi.local:6680")
             var ok = false
             for (a in candidates.distinct()) {
                 if (tryConnect(a)) { ok = true; break }
@@ -167,9 +169,9 @@ class MusicBoxRemote(private val context: Context, private val scope: CoroutineS
     }
 
     /** Wait up to ~4 s for mDNS to find the box; returns "host:port" or null. */
-    private suspend fun discover(): String? {
-        val nm = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null
-        val found = MutableStateFlow<String?>(null)
+    private suspend fun discover(): List<Pair<String, Int>> {
+        val nm = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return emptyList()
+        val found = MutableStateFlow<List<Pair<String, Int>>?>(null)
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -181,9 +183,12 @@ class MusicBoxRemote(private val context: Context, private val scope: CoroutineS
                 nm.resolveService(info, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
                     override fun onServiceResolved(s: NsdServiceInfo) {
-                        val host = if (Build.VERSION.SDK_INT >= 34) s.hostAddresses.firstOrNull { it is java.net.Inet4Address } ?: s.hostAddresses.firstOrNull()
-                        else @Suppress("DEPRECATION") s.host
-                        host?.hostAddress?.let { found.value = "$it:${s.port}" }
+                        val hosts = if (Build.VERSION.SDK_INT >= 34) s.hostAddresses else listOfNotNull(@Suppress("DEPRECATION") s.host)
+                        // IPv4 first; IPv6 needs brackets, and its "%wlan0" scope must be written %25.
+                        found.value = hosts.sortedBy { if (it is java.net.Inet4Address) 0 else 1 }.mapNotNull { h ->
+                            val text = h.hostAddress ?: return@mapNotNull null
+                            (if (h is java.net.Inet6Address) "[" + text.replace("%", "%25") + "]" else text) to s.port
+                        }
                     }
                 })
             }
@@ -194,7 +199,7 @@ class MusicBoxRemote(private val context: Context, private val scope: CoroutineS
         val deadline = SystemClock.elapsedRealtime() + 4_000
         while (found.value == null && SystemClock.elapsedRealtime() < deadline) delay(200)
         stopDiscovery()
-        return found.value
+        return found.value.orEmpty()
     }
 
     private fun stopDiscovery() {
@@ -282,7 +287,8 @@ class MusicBoxRemote(private val context: Context, private val scope: CoroutineS
             put("jsonrpc", "2.0"); put("id", ++rpcId); put("method", method)
             if (params != null) put("params", params)
         }.toString()
-        val req = Request.Builder().url("http://$a/mopidy/rpc").post(body.toRequestBody(JSON_TYPE)).build()
+        // Bytes, not a String: OkHttp adds "; charset=utf-8" to strings, and Mopidy answers 415 to that.
+        val req = Request.Builder().url("http://$a/mopidy/rpc").post(body.toByteArray().toRequestBody(JSON_TYPE)).build()
         http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) error("Music box answered ${r.code}")
             val o = json.parseToJsonElement(r.body!!.string()).jsonObject
