@@ -21,7 +21,13 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.bsaund.musicbox.MusicApp
 import com.bsaund.musicbox.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 
 /**
@@ -43,34 +49,54 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Log.w(TAG, "library refresh failed", e)
             app.library.library.value ?: return Result.retry()
         }
-        var failures = 0
+        val failures = AtomicInteger(0)
         replan@ while (true) {
             val keep = app.keepStore.keep.value
             val plan = SyncPlanner.plan(library, keep, app.localStore.entries.value)
             app.localStore.remove(plan.deletes)
             if (plan.downloads.isEmpty()) break
-            var doneBytes = 0L
-            for ((i, f) in plan.downloads.withIndex()) {
-                if (isStopped) return Result.retry()
-                if (metered()) return Result.retry()
-                if (app.keepStore.keep.value != keep) continue@replan
-                if (app.localStore.freeBytes() - f.size < RESERVE_BYTES) {
-                    app.localStore.flush()
-                    return Result.failure(workDataOf(KEY_MESSAGE to "Phone almost full: stopped with 1 GB left"))
+            val doneBytes = AtomicLong(0)
+            val inFlightBytes = AtomicLong(0)
+            val finished = AtomicInteger(0)
+            var stop: Result? = null
+            var replan = false
+            // Several downloads at once: one at a time is capped by each Dropbox request's
+            // start-up delay (4.7 MB/s on a 585 Mbps link, 2027-01-01).
+            coroutineScope {
+                val slots = Semaphore(PARALLEL_DOWNLOADS)
+                for (f in plan.downloads) {
+                    slots.acquire()
+                    if (isStopped || metered()) { stop = Result.retry(); slots.release(); break }
+                    if (app.keepStore.keep.value != keep) { replan = true; slots.release(); break }
+                    if (app.localStore.freeBytes() - inFlightBytes.get() - f.size < RESERVE_BYTES) {
+                        stop = Result.failure(workDataOf(KEY_MESSAGE to "Phone almost full: stopped with 1 GB left"))
+                        slots.release()
+                        break
+                    }
+                    inFlightBytes.addAndGet(f.size)
+                    launch(Dispatchers.IO) {
+                        try {
+                            app.dropbox.download(f.path, app.localStore.fileFor(f.path))
+                            val n = finished.incrementAndGet()
+                            app.localStore.put(f.path, LocalEntry(f.size, f.contentHash), flush = n % 20 == 0)
+                        } catch (e: Exception) {
+                            failures.incrementAndGet()
+                            Log.w(TAG, "download failed: ${f.path}", e)
+                        } finally {
+                            inFlightBytes.addAndGet(-f.size)
+                            val done = doneBytes.addAndGet(f.size)
+                            slots.release()
+                            setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to plan.downloadBytes, KEY_FILE to f.path))
+                            if (finished.get() % 10 == 0) tryForeground("Copying music: ${mb(done)} of ${mb(plan.downloadBytes)}")
+                        }
+                    }
                 }
-                try {
-                    app.dropbox.download(f.path, app.localStore.fileFor(f.path))
-                    app.localStore.put(f.path, LocalEntry(f.size, f.contentHash), flush = i % 20 == 19)
-                } catch (e: Exception) {
-                    failures++
-                    Log.w(TAG, "download failed: ${f.path}", e)
-                }
-                doneBytes += f.size
-                setProgress(workDataOf(KEY_DONE to doneBytes, KEY_TOTAL to plan.downloadBytes, KEY_FILE to f.path))
-                if (i % 10 == 0) tryForeground("Copying music: ${mb(doneBytes)} of ${mb(plan.downloadBytes)}")
             }
             app.localStore.flush()
-            if (failures > 0) return Result.retry()
+            stop?.let { return it }
+            if (replan) continue@replan
+            if (failures.get() > 0) return Result.retry()
+            break
         }
         app.localStore.flush()
         return Result.success()
@@ -109,6 +135,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         const val KEY_FILE = "file"
         const val KEY_MESSAGE = "message"
         const val RESERVE_BYTES = 1L shl 30
+        const val PARALLEL_DOWNLOADS = 4
         private const val CHANNEL = "sync"
         private const val NOTIFICATION_ID = 7
         fun mb(bytes: Long) = if (bytes >= 1L shl 30) "%.1f GB".format(bytes / 1e9) else "${bytes / 1_000_000} MB"
