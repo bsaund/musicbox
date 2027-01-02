@@ -2,6 +2,12 @@ package com.bsaund.musicbox.ui
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import com.bsaund.musicbox.library.Search
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -157,8 +163,59 @@ private fun HomeScreen(app: MusicApp, lib: Library, player: Player?, openAlbum: 
     val local by app.localStore.entries.collectAsStateWithLifecycle()
     val saved = remember(player) { app.queueStore.load() }
     val ready = remember(lib, local) { lib.albums.filter { app.localStore.onPhone(it) == OnPhone.ALL } }
+    var query by rememberSaveable { mutableStateOf("") }
+    val results = remember(lib, local, query) {
+        Search.results(lib.albums, query, available = { app.localStore.onPhone(it) == OnPhone.ALL })
+    }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { Spacer(Modifier.height(8.dp)) }
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Search songs, albums, bands") },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, "Clear") } },
+                singleLine = true,
+            )
+        }
+        if (query.isNotBlank()) {
+            if (results.isEmpty()) item { Text("Nothing matches \"$query\".", style = MaterialTheme.typography.bodySmall) }
+            items(results, key = { "${it.album.id}#${it.trackIndex}" }) { r ->
+                val i = r.trackIndex
+                if (i == null) {
+                    AlbumRow(app, r.album) { openAlbum(r.album.id) }
+                } else {
+                    val t = r.album.tracks[i]
+                    val here = local.containsKey(t.path)
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            val p = player
+                            if (here && p != null) {
+                                p.setMediaItems(r.album.tracks.map { MediaItem.Builder().setMediaId(it.path).build() }, i, 0)
+                                p.prepare()
+                                p.play()
+                            } else {
+                                openAlbum(r.album.id)
+                            }
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(if (here) Icons.Default.PlayArrow else Icons.Default.MusicNote, null, Modifier.size(20.dp))
+                        Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                            Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${r.album.title} · ${r.album.band}" + if (here) "" else " · not on phone",
+                                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
+            return@LazyColumn
+        }
         item { SyncCard(app) }
         if (saved != null) {
             val track = lib.track(saved.mediaIds.getOrNull(saved.index) ?: "")
