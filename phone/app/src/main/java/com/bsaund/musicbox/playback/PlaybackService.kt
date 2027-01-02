@@ -96,6 +96,24 @@ class PlaybackService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofItemList(all.subList(from, to), params))
         }
 
+        /** Whole-library search for other apps (the Worker voice assistant checks what's on the phone). */
+        override fun onSearch(
+            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            session.notifySearchResultChanged(browser, query, catalog.search(query).size, params)
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String,
+            page: Int, pageSize: Int, params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val all = catalog.search(query)
+            val from = (page.toLong() * pageSize).coerceAtMost(all.size.toLong()).toInt()
+            val to = (from + pageSize).coerceAtMost(all.size)
+            return Futures.immediateFuture(LibraryResult.ofItemList(all.subList(from, to), params))
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> =

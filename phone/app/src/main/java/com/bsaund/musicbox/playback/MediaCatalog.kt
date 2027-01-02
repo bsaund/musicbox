@@ -76,6 +76,39 @@ class MediaCatalog(private val app: MusicApp) {
         return MediaItemsWithStartPosition(out, idx, if (startIndex < 0) 0 else startPositionMs)
     }
 
+    /**
+     * Search over the WHOLE library, not just what's on the phone, so a voice assistant can
+     * tell "not copied yet" from "no such music" before it says "Playing X". Best guess first
+     * (the same match "play X" would use), then search-as-you-type hits. Each item's extras:
+     * onPhone (every track copied), tracks, tracksOnPhone, kind ("album" or "track").
+     */
+    fun search(query: String, limit: Int = 20): List<MediaItem> {
+        val lib = library ?: return emptyList()
+        fun full(a: Album) = a.tracks.all { store.has(it.path) }
+        val best = Search.find(lib.albums, query, available = ::full)
+        val hits = buildList {
+            if (best != null) add(Search.Result(best.album, best.startIndex.takeIf { it > 0 }, Int.MAX_VALUE))
+            addAll(Search.results(lib.albums, query, available = ::full, limit = limit))
+        }.distinctBy { it.album.id to it.trackIndex }.take(limit)
+        return hits.map { h -> searchItem(h.album, h.trackIndex) }
+    }
+
+    private fun searchItem(album: Album, trackIndex: Int?): MediaItem {
+        val onPhoneCount = album.tracks.count { store.has(it.path) }
+        val extras = android.os.Bundle().apply {
+            putString("kind", if (trackIndex == null) "album" else "track")
+            putBoolean("onPhone", onPhoneCount == album.tracks.size)
+            putInt("tracks", album.tracks.size)
+            putInt("tracksOnPhone", onPhoneCount)
+            putString("albumId", album.id)
+        }
+        val base = if (trackIndex == null) albumItem(album) else trackItem(album.tracks[trackIndex], album)
+        val playable = if (trackIndex == null) onPhoneCount > 0 else store.has(album.tracks[trackIndex].path)
+        return base.buildUpon().setMediaMetadata(
+            base.mediaMetadata.buildUpon().setExtras(extras).setIsPlayable(playable).build(),
+        ).build()
+    }
+
     /** The saved queue, for "resume" after a restart or reboot (and the system's resume card). */
     fun resumption(): MediaItemsWithStartPosition {
         val q = app.queueStore.load() ?: return MediaItemsWithStartPosition(emptyList(), 0, 0)
